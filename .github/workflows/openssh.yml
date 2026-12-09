@@ -1,0 +1,66 @@
+name: openssh-sync
+
+on:
+  schedule:
+    # Every 3 days at 03:00 UTC. `*/3` restarts each month, so runs land on
+    # days 1,4,7,...,28,31 then 1: the gap across a month boundary can be
+    # shorter than 3 days. That is acceptable for a formula refresh.
+    - cron: "0 3 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: openssh-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync formula with homebrew-core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Regenerate from homebrew-core
+        run: |
+          python3 scripts/sync_formula.py > /tmp/openssh.rb
+          if diff -q /tmp/openssh.rb Formula/openssh.rb >/dev/null; then
+            echo "formula already up to date"
+          else
+            echo "formula changed; updating"
+            mv /tmp/openssh.rb Formula/openssh.rb
+          fi
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- Formula/openssh.rb; then
+            echo "no changes to commit"
+          else
+            git add Formula/openssh.rb
+            git commit -m "chore: sync openssh formula with homebrew-core"
+            git push origin HEAD:main
+          fi
+
+  build:
+    name: Build upstream HEAD and verify mldsa87-p384
+    needs: sync
+    runs-on: macos-15
+    steps:
+      - name: Tap and build upstream HEAD
+        run: |
+          brew tap p4r4d0xb0x/tap
+          brew install --HEAD --build-from-source p4r4d0xb0x/tap/openssh
+      - name: Verify mldsa87-p384
+        run: |
+          SSH="$(brew --prefix)/bin/ssh"
+          "$SSH" -V
+          "$SSH" -Q key | grep -q 'mldsa87'
+          KEYDIR="$RUNNER_TEMP/mldsa"
+          mkdir -p "$KEYDIR"
+          "$(brew --prefix)/bin/ssh-keygen" -t mldsa87-p384 -N '' -f "$KEYDIR/k"
+          rm -rf "$KEYDIR"
+      - name: brew test
+        run: brew test p4r4d0xb0x/tap/openssh

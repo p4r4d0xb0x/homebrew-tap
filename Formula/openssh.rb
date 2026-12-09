@@ -6,7 +6,6 @@ class Openssh < Formula
   version "10.6p2"
   sha256 "9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b"
   license "SSH-OpenSSH"
-
   # Upstream portable master builds mldsa87-p384 (USE_MLDSA + WITH_OPENSSL).
   # There is no release tag yet, so HEAD is the only way to get it.
   head do
@@ -14,6 +13,16 @@ class Openssh < Formula
     depends_on "autoconf" => :build
     depends_on "automake" => :build
   end
+  compatibility_version 1
+
+  livecheck do
+    url "https://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/"
+    regex(/href=.*?openssh[._-]v?(\d+(?:\.\d+)+(?:p\d+)?)\.t/i)
+  end
+
+
+  # Please don't resubmit the keychain patch option. It will never be accepted.
+  # https://archive.is/hSB6d#10%25
 
   depends_on "pkgconf" => :build
   depends_on "ldns"
@@ -35,6 +44,8 @@ class Openssh < Formula
     url "https://raw.githubusercontent.com/apple-oss-distributions/OpenSSH/OpenSSH-268.100.4/com.openssh.sshd.sb"
     sha256 "a273f86360ea5da3910cfa4c118be931d10904267605cdd4b2055ced3a829774"
   end
+
+  allow_network_access! :test
 
   def install
     # A git checkout lacks the generated configure script.
@@ -60,12 +71,15 @@ class Openssh < Formula
     ENV.deparallelize
     system "make", "install-nokeys"
 
-    # Recreate slogin; upstream removed it but scripts may rely on it.
+    # This was removed by upstream with very little announcement and has
+    # potential to break scripts, so recreate it for now.
+    # Debian have done the same thing.
     bin.install_symlink bin/"ssh" => "slogin"
 
     buildpath.install resource("com.openssh.sshd.sb")
     (etc/"ssh").install "com.openssh.sshd.sb" => "org.openssh.sshd.sb"
 
+    # Don't hardcode Cellar paths in configuration files
     # Upstream HEAD may not embed the Cellar prefix; only rewrite when present.
     sshd_config = etc/"ssh/sshd_config"
     inreplace sshd_config, prefix, opt_prefix if sshd_config.read.include?(prefix)
@@ -75,20 +89,50 @@ class Openssh < Formula
     unless_path_exists "lib/openssh/host-keys-migrated-v1", base: :var do
       mkdir_p "lib/openssh/host-keys-backup", base: :var
       set_permissions "lib/openssh/host-keys-backup", "0700", base: :var, recursive: false
-      %w[
-        ssh_host_dsa_key ssh_host_ecdsa_key ssh_host_ed25519_key
-        ssh_host_mldsa44_ed25519_key ssh_host_rsa_key
-      ].each do |name|
-        [name, "#{name}.pub"].each do |filename|
-          if_path_exists "ssh/#{filename}", base: :etc do
-            move "ssh/#{filename}", "lib/openssh/host-keys-backup",
-                 source_base: :etc, target_base: :var, overwrite: false
-          end
-        end
+      if_path_exists "ssh/ssh_host_dsa_key", base: :etc do
+        move "ssh/ssh_host_dsa_key", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_dsa_key.pub", base: :etc do
+        move "ssh/ssh_host_dsa_key.pub", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_ecdsa_key", base: :etc do
+        move "ssh/ssh_host_ecdsa_key", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_ecdsa_key.pub", base: :etc do
+        move "ssh/ssh_host_ecdsa_key.pub", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_ed25519_key", base: :etc do
+        move "ssh/ssh_host_ed25519_key", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_ed25519_key.pub", base: :etc do
+        move "ssh/ssh_host_ed25519_key.pub", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_mldsa44_ed25519_key", base: :etc do
+        move "ssh/ssh_host_mldsa44_ed25519_key", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_mldsa44_ed25519_key.pub", base: :etc do
+        move "ssh/ssh_host_mldsa44_ed25519_key.pub", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_rsa_key", base: :etc do
+        move "ssh/ssh_host_rsa_key", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
+      end
+      if_path_exists "ssh/ssh_host_rsa_key.pub", base: :etc do
+        move "ssh/ssh_host_rsa_key.pub", "lib/openssh/host-keys-backup",
+             source_base: :etc, target_base: :var, overwrite: false
       end
       touch "lib/openssh/host-keys-migrated-v1", base: :var
     end
 
+    # create unique host keys
     run "ssh-keygen", args: ["-A"], base: :bin
   end
 
@@ -108,6 +152,20 @@ class Openssh < Formula
   end
 
   test do
+    assert_empty (bottle_prefix/"etc/ssh").glob("ssh_host_*")
+
+    (etc/"ssh").find do |pn|
+      next unless pn.file?
+
+      refute_match HOMEBREW_CELLAR.to_s, pn.read
+    end
+
     assert_match "OpenSSH_", shell_output("#{bin}/ssh -V 2>&1")
+
+    port = free_port
+    with_test_process(sbin/"sshd", "-D", "-p", port.to_s) do
+      sleep 2
+      assert_match "sshd", shell_output("lsof -i :#{port}")
+    end
   end
 end
